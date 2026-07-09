@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  app:
+    name: Lint, typecheck, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npx jest --coverage
+
+  database:
+    name: Verify Supabase migrations + RLS
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      # The migrations assume auth.users/auth.uid() and the anon/
+      # authenticated/service_role roles that Supabase's hosted Postgres
+      # provides out of the box. A bare postgis/postgis image doesn't have
+      # any of that, so we stand in the minimum fake scaffolding needed for
+      # the migrations to apply and for RLS policies referencing auth.uid()
+      # to be valid — this mirrors what `supabase start` sets up locally.
+      - name: Stand up minimal Supabase-like scaffolding
+        run: |
+          psql -c "create schema if not exists auth;"
+          psql -c "create table if not exists auth.users (id uuid primary key default gen_random_uuid(), raw_user_meta_data jsonb default '{}'::jsonb);"
+          psql -c "create or replace function auth.uid() returns uuid language sql stable as \$\$ select null::uuid \$\$;"
+          psql -c "do \$\$ begin
+            if not exists (select from pg_roles where rolname = 'anon') then create role anon nologin; end if;
+            if not exists (select from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
+            if not exists (select from pg_roles where rolname = 'service_role') then create role service_role nologin bypassrls; end if;
+          end \$\$;"
+
+      - name: Apply migrations in order
+        run: |
+          for f in supabase/migrations/*.sql; do
+            echo "Applying $f"
+            psql -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Apply seed data
+        run: psql -v ON_ERROR_STOP=1 -f supabase/seed.sql
+
+      - name: Sanity-check the price comparison query returns the expected worked example
+        run: |
+          result=$(psql -tA -c "
+            select string_agg(store_slug || ':' || price, ',' order by price)
+            from public.product_price_comparison(
+              (select id from public.products where name = 'Pancit Canton Original')
+            );
+          ")
+          echo "Got: $result"
+          test "$result" = "dali:15.00,puregold:16.00,robinsons-supermarket:17.00,sm-supermarket:18.00"
