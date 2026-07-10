@@ -14,6 +14,18 @@ interface AuthState {
 
 let initialized = false;
 
+// A hung network request that neither resolves nor rejects (unusual, but
+// real on flaky mobile connections) would bypass even a .catch() and leave
+// the splash screen up forever, since App.tsx only hides it once status
+// leaves 'loading'. Racing against a timeout guarantees status always
+// settles one way or another.
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('Timed out')), ms)),
+  ]);
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   status: 'loading',
   session: null,
@@ -27,10 +39,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (initialized) return;
     initialized = true;
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      set({ session, status: session ? 'signed-in' : 'signed-out' });
-      if (session) void get().refreshProfile();
-    });
+    withTimeout(supabase.auth.getSession(), 8000)
+      .then(({ data: { session } }) => {
+        set({ session, status: session ? 'signed-in' : 'signed-out' });
+        if (session) void get().refreshProfile();
+      })
+      .catch((err) => {
+        // A failed/unreachable session check must never leave the app
+        // stuck on the splash screen forever — fall back to the signed-out
+        // (sign-in) screen so the user can see something and retry.
+        console.error('Failed to restore session', err);
+        set({ status: 'signed-out' });
+      });
 
     supabase.auth.onAuthStateChange((_event, session) => {
       set({ session, status: session ? 'signed-in' : 'signed-out' });
@@ -45,7 +65,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refreshProfile: async () => {
     const userId = get().session?.user.id;
     if (!userId) return;
-    const profile = await getProfile(userId);
-    set({ profile });
+    try {
+      const profile = await getProfile(userId);
+      set({ profile });
+    } catch (err) {
+      console.error('Failed to load profile', err);
+    }
   },
 }));
