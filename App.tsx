@@ -1,6 +1,5 @@
 import '@/styles/global.css';
-import { useCallback, useEffect } from 'react';
-import { View } from 'react-native';
+import { useEffect } from 'react';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { NavigationContainer } from '@react-navigation/native';
@@ -23,22 +22,25 @@ export default function App() {
     initializeAuth();
   }, [initializeAuth]);
 
-  const onLayoutRootView = useCallback(async () => {
+  // Hiding the splash screen must react directly to authStatus settling,
+  // not to a layout event — a root view's onLayout typically fires once,
+  // at mount, while auth is still resolving, and never fires again just
+  // because unrelated state changed later. Gating hideAsync() behind
+  // onLayout meant it could go uncalled forever.
+  useEffect(() => {
     if (authStatus !== 'loading') {
-      await SplashScreen.hideAsync();
+      SplashScreen.hideAsync().catch(() => {});
     }
   }, [authStatus]);
 
   return (
-    <View className="flex-1" onLayout={onLayoutRootView}>
-      <SafeAreaProvider>
-        <QueryClientProvider client={queryClient}>
-          <NavigationContainer theme={colorScheme === 'dark' ? navigationDarkTheme : navigationLightTheme}>
-            <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-            <RootNavigator />
-          </NavigationContainer>
-        </QueryClientProvider>
-      </SafeAreaProvider>
-    </View>
+    <SafeAreaProvider>
+      <QueryClientProvider client={queryClient}>
+        <NavigationContainer theme={colorScheme === 'dark' ? navigationDarkTheme : navigationLightTheme}>
+          <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+          <RootNavigator />
+        </NavigationContainer>
+      </QueryClientProvider>
+    </SafeAreaProvider>
   );
 }
